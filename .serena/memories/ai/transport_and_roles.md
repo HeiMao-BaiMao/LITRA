@@ -1,0 +1,27 @@
+# AI Transport, Roles, Protocols, Stream Replay & OAuth
+
+- Live authority vs unwired TS ports:
+  - Live role/model/cap resolution: `src-tauri/src/ai/config.rs::ai_runtime_config`.
+  - Live wire body, pre-flight option guards, and effort serialization: `src-tauri/src/ai/types.rs`, `src-tauri/src/ai/effort_control.rs`, `src-tauri/src/ai/providers/*.rs`.
+  - Unwired TS ports (`#![allow(dead_code)]`, unit-tested only): `frontend-rs/src/ai/role_settings.rs`, `frontend-rs/src/ai/provider_options.rs`, UI helpers in `capability.rs`, usage recorders in `cache_observability.rs`.
+  - Live frontend AI helpers: `runtime/ai.rs`, `ai/capability.rs::resolve_forced_tool_choice`, `ai/structured_output.rs::generate_structured_object`.
+- Role isolation (`ai_runtime_config`):
+  - `chat` uses `chatProvider`/`chatModel` and accepts chat-bar `(provider_override, model_override)`.
+  - `background` (summary, import classify) uses `backgroundProvider`/`backgroundModel` (fallback `chatModel`); pass `(None, None)` overrides so chat-bar model never hijacks background tasks.
+  - `writing` and `judgment` resolve via `writingModelSource` / `judgmentModelSource` (`"main"` | `"background"` | `"custom"`) + `writingOverrides` / `judgmentOverrides`.
+  - Never cross-pollinate `openaiReasoningEffort` and `deepseekReasoningEffort`. Never re-add fixed 8,192/32,768 caps on `max_output_tokens`.
+- Protocol & effort invariants:
+  - `gpt-6-astra` on `OpenaiResponses`: `effort_control::plan_stable_effort` pins top-level `reasoning.effort` per `conversation_id` and splices `{"type": "configuration_update", "reasoning": {"effort": ...}}` into `input` to preserve prefix cache.
+  - DeepSeek V4 always sends `thinking: { type: "enabled" }` and forbids `tool_choice: "required"`.
+  - Anthropic `anthropic_thinking_effort` serializes under `output_config: { effort }`.
+  - Native web search (`openai-web-search`, `anthropic-web-search`, `google-search`) suppresses wire `webSearch` tool via `should_send_tool` and auto-retries once with `["exa"]` on HTTP `400|404|405|415|422|501`.
+- SSE & multi-turn replay:
+  - `stream::take_events` splits `\r\n\r\n` / `\n\n` on raw `Vec<u8>` prior to UTF-8 decoding.
+  - `StreamState` rejects unfinished `PendingToolCall`s and streams ending before `Finished` (`validate_completion`).
+  - Tool-loop history must preserve `responsesItems` (strip `"id"` on stateless `reasoning` items), `anthropic-thinking-block` (keep `signature`), `google-server-part` (keep `thoughtSignature`), and `openai-chat` `reasoning_content`.
+- OAuth & keyring (`org.hmbm.litra`):
+  - `litra-settings.json` always blanks `"apiKey": ""`.
+  - `ai/auth/store.rs` writes `<= 1000` UTF-16 unit chunks `oauth:<provider>:<gen>:0..N-1` before switching root pointer `oauth:<provider> = "chunks:v2:<gen>:<N>"` under `STORE_LOCK`; logout deletes root pointer first; token refresh uses CAS `replace_json`.
+  - Codex PKCE binds `127.0.0.1:1455` with exact `redirect_uri = "http://localhost:1455/auth/callback"`. Copilot discovers `apiEndpoint` only when `domain == "github.com"`.
+- Headless test harness sync:
+  - `scripts/ai-connection-tests/build.rs` slices `src-tauri/src/ai/mod.rs` at `"use std::"` and hardcodes the 10 submodule names. Update `build.rs` and `scripts/ai-connection-tests/Cargo.toml` whenever `src-tauri/src/ai/` adds modules or crates.

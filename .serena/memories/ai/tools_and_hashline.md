@@ -1,0 +1,23 @@
+# Agent Tool Loops, Schema Validation, Hashline & Editor Safety
+
+- Live WASM vs dead backend modules:
+  - Live main-chat loop (51 tools, `MAX_TOOL_ROUNDS = 16`): `frontend-rs/src/windows/main_app/agent_tools.rs` + `agent_tools/{project,writing,craft,common_sense,genre}.rs`.
+  - Live genre-chat loop (18 tools, `MAX_TOOL_ROUNDS = 8`): `frontend-rs/src/windows/genre_chat/tools.rs` + `frontend-rs/src/data/genres/*.rs`.
+  - Live manuscript line read/search/hashline edit: WASM `frontend-rs/src/hashline/*` + `windows/main_app/hashline_tools.rs`.
+  - Dead backend traps (zero callers): `src-tauri/src/context.rs` and `src-tauri/src/context/*`; `edit_episode_text`, `get_episode_lines`, `find_episode_lines` in `src-tauri/src/tools.rs` (`edit_episode_text_batch`, `append_edit_log`, `get_edit_log`, `list_episodes_with_summaries`, `retrieve_episode_content`, `save_episode_summary*` ARE live); `src-tauri/src/genre_search.rs`.
+- Allowlist & `ai::tool_validation` contract:
+  - `available_definitions(direct_creative_edit, has_episode)` hides `continuePassage`/`rewritePassage`/`lineEditPassage` when `direct_creative_edit == true`, and hides `editEpisode`/`editEpisodeBatch` when `!has_episode`. Always validate against that turn's `definitions` before `execute()`.
+  - Supported JSON Schema subset ONLY: single-string `"type"` (`object|array|string|boolean|integer|number|null`), `enum`, `required`, `properties`, `additionalProperties` (`false` everywhere except `updateCharacter.updates` and `updateWorldEntry.updates`), single-object `items`, `minItems`/`maxItems`, `minimum`/`maximum`.
+  - Forbidden in tool schemas: array `"type": ["string", "null"]` (silently bypasses `tool_validation` and fails Gemini 400), `anyOf`/`oneOf`/`allOf`/`$ref`, tuple `items`. Enforce non-empty strings in Rust `required()` helpers.
+- Loop safeguards:
+  - Sliding-window duplicate breaker (`MAX_DUPLICATE_CALLS = 2` over last 8 `(name, json_input)` calls) aborts on 3rd identical call before side effects.
+  - `verify_tool_call_need` (`judgment`) retries missed tool turns once using `capability::resolve_forced_tool_choice`.
+  - `ai_actions::chat` auto-continues up to 2 times on length finish, re-injecting `<reference_data name="current_manuscript_tail">` when `direct_writing` is active.
+- Hashline & UTF-16 / `RefCell` safety:
+  - `[episodeId#TAG]` uses 4-hex `xxh32 & 0xffff` over trailing-whitespace-trimmed LF lines (`compute_file_hash`).
+  - `Patcher` (`enforce_seen_lines = true`) requires anchored lines to be in session `InMemorySnapshotStore.seen_lines` (from `getEpisodeLines`/`findEpisodeLines`), revealing up to 40 unseen lines on rejection; stale tags recover via `similar::TextDiff` LCS only when all anchors and neighbors shift by one uniform constant offset, else fail closed.
+  - Convert `<textarea>` `selection_start`/`selection_end` UTF-16 offsets via `utf16_to_byte` before slicing `&str`. In streaming `continue_story`, truncate to pre-stream full `editor_text.len()` (`base_len`), never `context.len()`.
+  - Never hold `Rc<RefCell<State>>` borrows across `.await`.
+- Entity & genre authority:
+  - `src-tauri/src/settings/updates.rs::merge_updates` and `updateRelationship` reject record `id` mutations.
+  - Genre AI tools (`proposeGenreKnowledge*`) only create `status: "pending"` candidates; promotion to `status: "active"` `KnowledgeItem` (bumping `revision` + `knowledge/history/{rev}.json`) requires explicit user approval in `genre_library`.

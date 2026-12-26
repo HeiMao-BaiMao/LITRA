@@ -11,6 +11,21 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
+
+# Python caches & bytecode (skill/workflow verifiers, preview & design servers)
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Agent ephemeral scratch & archived legacy workflow backups
+.agents/scratch/
+*.md.bak
 
 # Editor directories and files
 .vscode/*

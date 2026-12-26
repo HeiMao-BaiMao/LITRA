@@ -36,7 +36,11 @@ ls_specific_settings: {}
 #     - "**/bin/**"
 #     - "**/obj/**"
 # Note: global ignored_paths from serena_config.yml are also applied additively.
-ignored_paths: []
+ignored_paths:
+  - ".updater/**"
+  - "public/rust-ui/**"
+  - "scripts/ui-preview/.build/**"
+  - "legacy-ts-archive/**"
 
 # whether the project is in read-only mode
 # If set to true, all editing tools will be disabled and attempts to use them will result in an error
@@ -75,7 +79,7 @@ added_modes:
 
 # initial prompt for the project. It will always be given to the LLM upon activating the project
 # (contrary to the memories, which are loaded on demand).
-initial_prompt: ""
+initial_prompt: "Read mem:core first for LITRA's live-vs-dead module boundaries, and load the matching skill under .agents/skills/ (litra-ai-workflows, litra-prompts-and-craft, litra-agent-tools, litra-ai-audit) before editing AI, prompt, or tool code."
 
 # time budget (seconds) per tool call for the retrieval of additional symbol information
 # such as docstrings or parameter information.
