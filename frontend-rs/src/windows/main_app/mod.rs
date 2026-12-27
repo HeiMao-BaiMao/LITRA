@@ -57,6 +57,8 @@ struct State {
     relationships: Value,
     project_memos: Vec<Value>,
     craft_notes: Vec<Value>,
+    genre_ids: Vec<String>,
+    bound_genres: Vec<crate::data::genres::models::BoundGenreSnapshot>,
     current_character_id: Option<String>,
     current_world_entry_id: Option<String>,
     current_memo_id: Option<String>,
@@ -190,6 +192,7 @@ pub async fn mount(document: &Document) -> Result<(), JsValue> {
     bind_resizable_panels(document)?;
     bind_selection_tracking(document, Rc::clone(&state))?;
     bind_close_sync(Rc::clone(&state)).await?;
+    bind_genre_sync(Rc::clone(&state)).await;
     let result = render::all(document, &state.borrow());
     events::restore_detached_windows(document, &state).await;
     // メインウィンドウの移動・リサイズを追跡開始
@@ -352,6 +355,64 @@ async fn refresh_projects(document: &Document, state: &Rc<RefCell<State>>) -> Re
     render::projects(document, &state.borrow())
 }
 
+pub(crate) async fn load_project_bound_genres(
+    project_id: &str,
+) -> (
+    Vec<String>,
+    Vec<crate::data::genres::models::BoundGenreSnapshot>,
+) {
+    let doc = projects::read_document(project_id, "genre-binding")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    let mut ids = Vec::new();
+    if let Some(arr) = doc.get("genreIds").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !ids.iter().any(|existing| existing == id) {
+                    ids.push(id.to_owned());
+                }
+            }
+        }
+    }
+    let mut snapshots = Vec::new();
+    for id in &ids {
+        if let Ok(Some(snap)) = crate::data::genres::repository::load_bound_snapshot(id).await {
+            snapshots.push(snap);
+        }
+    }
+    (ids, snapshots)
+}
+
+async fn bind_genre_sync(state: Rc<RefCell<State>>) {
+    for event_name in ["genre-updated", "genre-chat-sync"] {
+        let sync_state = Rc::clone(&state);
+        let _ = tauri::listen(
+            event_name,
+            Closure::wrap(Box::new(move |_payload: JsValue| {
+                let project_id = sync_state
+                    .borrow()
+                    .current_project
+                    .as_ref()
+                    .map(|p| p.id.clone());
+                if let Some(pid) = project_id {
+                    let st = Rc::clone(&sync_state);
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let (ids, snaps) = load_project_bound_genres(&pid).await;
+                        let mut cur = st.borrow_mut();
+                        if cur.current_project.as_ref().map(|p| p.id.as_str()) == Some(&pid) {
+                            cur.genre_ids = ids;
+                            cur.bound_genres = snaps;
+                        }
+                    });
+                }
+            }) as Box<dyn FnMut(JsValue)>),
+        )
+        .await;
+    }
+}
+
 async fn open_project(
     document: &Document,
     state: &Rc<RefCell<State>>,
@@ -385,6 +446,7 @@ async fn open_project(
     let craft_notes_doc = projects::read_document(&project_id, "craft-notes")
         .await?
         .unwrap_or_else(|| json!({"notes":[]}));
+    let (genre_ids, bound_genres) = load_project_bound_genres(&project_id).await;
     let current_id = episodes.first().map(|episode| episode.id.clone());
     let editor_text = match current_id
         .as_ref()
@@ -429,6 +491,8 @@ async fn open_project(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    current.genre_ids = genre_ids;
+    current.bound_genres = bound_genres;
     current.current_memo_id = current
         .project_memos
         .first()

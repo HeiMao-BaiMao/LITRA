@@ -7,7 +7,7 @@ description: >-
 
 # LITRA AI 統合検証・マルチエージェント監査ワークフロー (`litra-ai-audit`)
 
-AI 通信基盤（[`litra-ai-workflows`](../litra-ai-workflows/SKILL.md)）、小説生成・Craft プロンプト（[`litra-prompts-and-craft`](../litra-prompts-and-craft/SKILL.md)）、エージェントツール・hashline 編集（[`litra-agent-tools`](../litra-agent-tools/SKILL.md)）のすべてを横断して検証・監査するための実行用 Skill。
+AI 通信基盤（[`litra-ai-workflows`](../litra-ai-workflows/SKILL.md)）、小説生成・Craft プロンプト（[`litra-prompts-and-craft`](../litra-prompts-and-craft/SKILL.md)）、エージェントツール・hashline 編集（[`litra-agent-tools`](../litra-agent-tools/SKILL.md)）、およびジャンル帰納・設計図統合（[`litra-genre-workflows`](../litra-genre-workflows/SKILL.md)）のすべてを横断して検証・監査するための実行用 Skill。
 
 ライブ API 課金や実資格情報アクセスを行わずに、以下の **3 段階（Tier 1〜3）** で検証・監査を実行する。
 
@@ -15,7 +15,7 @@ AI 通信基盤（[`litra-ai-workflows`](../litra-ai-workflows/SKILL.md)）、�
 
 ## Tier 1: 高速・決定論的 静的契約チェック（約 1〜2 秒・毎回の編集後に実行）
 
-3 領域すべての静的検証スクリプトと `git diff --check` を一括実行する:
+4 領域すべての静的検証スクリプトと `git diff --check` を一括実行する:
 
 ```powershell
 python .agents/skills/litra-ai-audit/scripts/run_all_checks.py --report-advisories
@@ -27,14 +27,17 @@ python .agents/skills/litra-ai-audit/scripts/run_all_checks.py --report-advisori
    - `config/default-providers.json` の `apiType`・`defaultConnection`・固定カタログ `defaultModel`・OpenAI/DeepSeek reasoning 設定分離
    - バックエンド `#[tauri::command]` と `src-tauri/src/lib.rs` 登録およびフロント `invoke` の整合
 2. **プロンプト & Craft (`verify_prompt_contracts.py`)**:
-   - 全 `.txt` テンプレートの LIVE (`include_str!` 27 個) / DEAD 隔離 (17 個) 境界と TS 残骸（`${...}` 等）の混入防止
+   - 全 `.txt` テンプレートの LIVE (`include_str!` 27 個) / DEAD 隔離 (12 個) 境界と TS 残骸（`${...}` 等）の混入防止
    - `{{placeholder}}` と Rust `render_template` キーの対応、および連鎖 `.replace("{{` の禁止
    - `<reference_data>` タグ構築の `ai::prompt_data` への閉じ込め
    - キャラクター（18 項目）・世界観（16 項目）キーの 3 箇所一致、設定画面チェックボックスと `index.html` の一致
 3. **エージェントツール (`verify_agent_tools.py`)**:
-   - メインチャット 51 ツール・ジャンルチャット 18 ツールの `definitions()` ↔ `NAMES` ↔ `execute()` 完全一致と重複防止
+   - メインチャット 57 ツール・ジャンルチャット 23 ツールの `definitions()` ↔ `NAMES` ↔ `execute()` 完全一致と重複防止
    - `tool_validation.rs` 非対応 JSON Schema キーワード（`anyOf`/`oneOf`/配列 `type` 等）と不正な `additionalProperties: true` の混入防止
    - `direct_creative_edit` / `has_episode` のモード別ツール除外契約
+4. **ジャンル帰納 & 作品紐づけ (`verify_genre_contracts.py`)**:
+   - 17 カテゴリ / 5 重要度 / 3 アクション (`create`/`update`/`disable`) / 資料役割・種別 enum の `data/genres/models.rs` 一元参照と厳格スキーマ（`additionalProperties: false`）
+   - `knowledge::apply_candidate_decision` の `update` / `disable` in-place 適用、`prompt_context.rs` の `【採用ジャンル定義・ジャンル知識】` 注入、旧 `old_genre_prompts` 除去維持
 
 ---
 

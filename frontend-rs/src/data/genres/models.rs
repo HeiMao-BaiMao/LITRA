@@ -3,6 +3,87 @@ use std::collections::BTreeMap;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+pub const KNOWLEDGE_CATEGORIES: &[&str] = &[
+    "definition",
+    "core_requirement",
+    "frequent_feature",
+    "optional_feature",
+    "boundary_condition",
+    "genre_differentiator",
+    "prose_style",
+    "narrative_structure",
+    "scene_pattern",
+    "character_function",
+    "worldbuilding_function",
+    "reader_contract",
+    "emotional_effect",
+    "generation_guidance",
+    "prohibition",
+    "failure_mode",
+    "evaluation_criterion",
+];
+
+pub const PROPOSED_IMPORTANCE_VALUES: &[&str] = &[
+    "core",
+    "frequent",
+    "optional",
+    "boundary",
+    "work_specific",
+];
+
+pub const CANDIDATE_ACTIONS: &[&str] = &["create", "update", "disable"];
+
+pub const SOURCE_TYPES: &[&str] = &[
+    "novel",
+    "short_story",
+    "essay",
+    "review",
+    "interview",
+    "manual",
+    "other",
+];
+
+pub const SOURCE_ROLES: &[&str] = &[
+    "primary_example",
+    "partial_example",
+    "counter_example",
+    "reference",
+];
+
+pub const SOURCE_PREFERENCES: &[&str] = &["emulate", "neutral", "avoid"];
+
+pub fn normalize_category(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if KNOWLEDGE_CATEGORIES.contains(&trimmed) {
+        trimmed.to_owned()
+    } else {
+        "optional_feature".to_owned()
+    }
+}
+
+pub fn normalize_proposed_importance(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if PROPOSED_IMPORTANCE_VALUES.contains(&trimmed) {
+        trimmed.to_owned()
+    } else {
+        "optional".to_owned()
+    }
+}
+
+pub fn map_item_importance(proposed: &str) -> String {
+    match proposed.trim() {
+        "core" => "core".into(),
+        "frequent" => "frequent".into(),
+        "boundary" => "boundary".into(),
+        "optional" | "work_specific" => "optional".into(),
+        _ => "optional".into(),
+    }
+}
+
+fn default_candidate_action() -> String {
+    "create".into()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Genre {
@@ -90,6 +171,27 @@ pub struct GenreUpdate {
     pub status: Option<String>,
 }
 
+#[derive(Clone, Default)]
+pub struct SourceCreateOptions {
+    pub author: String,
+    pub source_type: Option<String>,
+    pub source_role: Option<String>,
+    pub preference: Option<String>,
+    pub source_note: String,
+    pub user_interpretation: String,
+}
+
+#[derive(Clone, Default)]
+pub struct SourceMetadataUpdate {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub source_type: Option<String>,
+    pub source_role: Option<String>,
+    pub preference: Option<String>,
+    pub source_note: Option<String>,
+    pub user_interpretation: Option<String>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenreSource {
@@ -128,7 +230,7 @@ pub struct SourceList {
     pub sources: Vec<GenreSource>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSegment {
     pub id: String,
@@ -156,11 +258,15 @@ pub struct SourceWithContent {
     pub segments: Vec<SourceSegment>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeCandidate {
     pub id: String,
     pub genre_id: String,
+    #[serde(default = "default_candidate_action")]
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_knowledge_item_id: Option<String>,
     pub category: String,
     pub title: String,
     pub statement: String,
@@ -182,7 +288,7 @@ pub struct KnowledgeCandidate {
     pub updated_at: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeItem {
     pub id: String,
@@ -207,7 +313,7 @@ pub struct KnowledgeItem {
     pub updated_at: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeDocument {
     pub schema_version: u32,
@@ -218,4 +324,50 @@ pub struct KnowledgeDocument {
     #[serde(default)]
     pub candidates: Vec<KnowledgeCandidate>,
     pub updated_at: String,
+}
+
+/// 複数の資料分析と採用済み知識から帰納・統合されたジャンル設計図 (`blueprint.json`)。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreBlueprint {
+    #[serde(default = "schema_version")]
+    pub schema_version: u32,
+    pub genre_id: String,
+    /// 1〜3文のジャンル要約定義
+    pub summary: String,
+    /// 読者との約束（求める体験・感情報酬と裏切ってはいけない境界）
+    pub reader_contract: String,
+    /// 物語構造・場面進行・情報開示の必須メカニクス
+    #[serde(default)]
+    pub structural_mechanics: Vec<String>,
+    /// 文体・語り・視点・リズムの運用指針（実測文体指紋との統合）
+    #[serde(default)]
+    pub prose_and_voice: String,
+    /// 隣接ジャンルとの境界条件・禁則（これを破ると別ジャンルに変質する一線）
+    #[serde(default)]
+    pub boundaries_and_prohibitions: Vec<String>,
+    /// AIがこのジャンルを書くと陥る典型的な劣化パターンと回避策
+    #[serde(default)]
+    pub ai_failure_modes: Vec<String>,
+    /// 現時点の資料群だけでは根拠が薄い箇所・追加推奨資料の提案
+    #[serde(default)]
+    pub coverage_gaps: Vec<String>,
+    /// 代表手本資料から機械計測した文体指紋の要約（存在する場合）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_profile_summary: Option<String>,
+    #[serde(default)]
+    pub analyzed_source_ids: Vec<String>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    pub updated_at: String,
+}
+
+/// 作品プロジェクトに紐づけられたジャンルの執筆・査読コンテキストスナップショット。
+#[derive(Clone)]
+pub struct BoundGenreSnapshot {
+    pub genre: Genre,
+    pub blueprint: Option<GenreBlueprint>,
+    pub active_items: Vec<KnowledgeItem>,
 }

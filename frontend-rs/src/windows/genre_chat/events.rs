@@ -74,7 +74,6 @@ pub fn bind(document: &Document, state: Rc<RefCell<State>>) -> Result<(), JsValu
             if event.key() != "Enter" || event.is_composing() {
                 return;
             }
-            // ジャンルチャットは Ctrl+Enter 固定（Shift+Enter は改行）
             if !event.shift_key() && (event.ctrl_key() || event.meta_key()) {
                 event.prevent_default();
                 let _ = form.request_submit();
@@ -155,6 +154,30 @@ pub async fn listen(document: Document, state: Rc<RefCell<State>>) -> Result<(),
         }) as Box<dyn FnMut(JsValue)>),
     )
     .await?;
+
+    let updated_document = document.clone();
+    let updated_state = Rc::clone(&state);
+    tauri::listen(
+        "genre-updated",
+        Closure::wrap(Box::new(move |payload: JsValue| {
+            let current_id = updated_state.borrow().genre_id.clone();
+            let target_id = Reflect::get(&payload, &"genreId".into())
+                .ok()
+                .and_then(|v| v.as_string());
+            if current_id.is_some()
+                && (target_id.is_none() || target_id == current_id)
+                && !updated_state.borrow().chat_in_flight
+            {
+                let document = updated_document.clone();
+                let state = Rc::clone(&updated_state);
+                spawn_local(async move {
+                    let _ = refresh(&document, &state).await;
+                });
+            }
+        }) as Box<dyn FnMut(JsValue)>),
+    )
+    .await?;
+
     let send_document = document.clone();
     let send_state = Rc::clone(&state);
     tauri::listen(
@@ -263,9 +286,15 @@ async fn action_click(
                 if !content.is_empty() {
                     if let Some(title) = prompt("資料のタイトルを入力してください", "チャット資料")
                     {
-                        sources::create(&genre_id, &title, &content).await?;
+                        let created = sources::create(&genre_id, &title, &content).await?;
                         input.set_value("");
-                        alert("資料として登録しました");
+                        resize_chat_input(&input);
+                        tauri::emit("genre-chat-sync", &js_sys::Object::new());
+                        alert(&format!(
+                            "資料「{}」として登録しました（{}セグメント）。ジャンルライブラリの「分析」タブ、またはこのチャットで「今の資料を分析してジャンルを作って」と指示すると抽出できます。",
+                            created.metadata.title,
+                            created.metadata.segment_count
+                        ));
                     }
                 }
             }

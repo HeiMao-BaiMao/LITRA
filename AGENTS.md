@@ -11,13 +11,14 @@ AI 通信、小説生成プロンプト、Craft/品質監査、エージェン�
 | --- | --- |
 | [`litra-ai-workflows`](.agents/skills/litra-ai-workflows/SKILL.md) | プロバイダー接続 (`default-providers.json` / `providers.json`)、4 ロール解決 (`chat`/`writing`/`judgment`/`background`)、Thinking/Effort ワイヤー制御 (`effort_control.rs`)、OAuth & `chunks:v2` 資格情報保存、SSE ストリーム解析・マルチターン再生、Web 検索フォールバック、`scripts/ai-connection-tests` |
 | [`litra-prompts-and-craft`](.agents/skills/litra-prompts-and-craft/SKILL.md) | 多段執筆パイプライン (`continue_story`, `rewrite_passage`, `line_edit`, `feedback`, `summary`)、`ai::prompt_data` (`format_reference_data`, `render_template`)、小説原理 (Craft)・品質・常識監査、POV Modes 1–4 (A/B 知覚・思考境界)、`craft-notes`、取り込み分類/再照合プロンプト |
-| [`litra-agent-tools`](.agents/skills/litra-agent-tools/SKILL.md) | メインチャット（51 ツール）・ジャンルチャット（18 ツール）のループ制御、`ai::tool_validation` の JSON Schema サブセット、hashline 原稿編集 (`[episodeId#TAG]`, `seen_lines`)、UTF-16/UTF-8 境界、`RefCell` 非同期安全、設定 ID 不変性、ジャンル知識候補の承認境界 |
-| [`litra-ai-audit`](.agents/skills/litra-ai-audit/SKILL.md) (`/litra-ai-audit`) | 3 領域横断の高速・決定論的契約チェック (`run_all_checks.py`)、オフライン回帰試験スイート、および `run_workflow` ツール用のマルチエージェント並列監査スクリプト (`workflows/audit_ai_changes.py`, `workflows/audit_prompt_and_tool_surface.py`) |
+| [`litra-agent-tools`](.agents/skills/litra-agent-tools/SKILL.md) | メインチャット（57 ツール）・ジャンルチャット（23 ツール）のループ制御、`ai::tool_validation` の JSON Schema サブセット、hashline 原稿編集 (`[episodeId#TAG]`, `seen_lines`)、UTF-16/UTF-8 境界、`RefCell` 非同期安全、設定 ID 不変性 |
+| [`litra-genre-workflows`](.agents/skills/litra-genre-workflows/SKILL.md) | 渡された文章からのジャンル帰納（4段階分析＋実測 `StyleFingerprint`＋6層 `GenreBlueprint` 統合）、知識候補の `create`/`update`/`disable` 承認境界、プロジェクトへのジャンル紐づけ (`"genre-binding"`, `prompt_context.rs`) |
+| [`litra-ai-audit`](.agents/skills/litra-ai-audit/SKILL.md) (`/litra-ai-audit`) | 全領域横断の高速・決定論的契約チェック (`run_all_checks.py`)、オフライン回帰試験スイート、および `run_workflow` ツール用のマルチエージェント並列監査スクリプト (`workflows/audit_ai_changes.py`, `workflows/audit_prompt_and_tool_surface.py`) |
 
 ### 編集前に必ず意識する Dead / Live 境界（誤編集防止）
 
 - **AI 設定解決・ワイヤー構築の正本**: バックエンド `src-tauri/src/ai/{config,types}.rs` が本番経路です。`frontend-rs/src/ai/{role_settings,provider_options}.rs` は本番リクエスト未接続の TS 移植コードです。
-- **プロンプトの正本**: `frontend-rs/src/windows/main_app/generation/old_prompts.rs`（Rust 本体）は **現役本番コード** ですが、`generation/old_prompts/*.txt` のうち 12 個および `windows/genre_chat/old_genre_prompts/*.txt` 全 5 個は未参照の死蔵ファイルです（編集禁止・一覧は `litra-prompts-and-craft` 参照）。
+- **プロンプトの正本**: `frontend-rs/src/windows/main_app/generation/old_prompts.rs`（Rust 本体）は **現役本番コード** ですが、`generation/old_prompts/*.txt` のうち 12 個は未参照の死蔵ファイルです（編集禁止・一覧は `litra-prompts-and-craft` 参照）。ジャンルプロンプトの正本は `frontend-rs/src/data/genres/prompts.rs` です。
 - **文脈構築・原稿行編集の正本**: WASM 側の `main_app/prompt_context.rs` と `main_app/hashline_tools.rs` が現役です。`src-tauri/src/context/*` 全ファイルと `src-tauri/src/tools.rs` の旧単発編集 3 コマンド (`edit_episode_text`, `get_episode_lines`, `find_episode_lines`) は未接続です。
 
 ### クイック検証コマンド（ライブ API 通信なし）

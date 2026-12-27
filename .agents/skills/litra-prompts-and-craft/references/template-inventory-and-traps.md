@@ -49,7 +49,7 @@
 
 ---
 
-## 2. 隔離対象（DEAD）`.txt` ファイル一覧（全 17 ファイル — 参照ゼロ）
+## 2. 隔離対象（DEAD）`.txt` ファイル一覧（全 12 ファイル — 参照ゼロ）
 
 以下のファイルは TypeScript 版からの移植残骸（未展開の `${...}` や `{formatPromptDataBlock(...)}` を含む）であり、Rust バイナリには一切取り込まれていない。**これらを編集してもアプリの挙動は変わらない**:
 
@@ -66,8 +66,7 @@
   - `select_draft.txt` → 正本は `old_prompts::select_drafts`
   - `style_fingerprint_section.txt` → 正本は `old_prompts::style_fingerprint_section`
   - `tool_guidance.txt` → 正本は `windows/main_app/agent_tools.rs::build_tool_guidance`
-- **`frontend-rs/src/windows/genre_chat/old_genre_prompts/` 内の全 5 ファイル**:
-  - `chat_messages_text.txt`, `genre_chat_messages.txt`, `knowledge_extraction.txt`, `segment_analysis.txt`, `source_synthesis.txt` → 正本はすべて `frontend-rs/src/data/genres/prompts.rs`
+  - （旧 `windows/genre_chat/old_genre_prompts/*.txt` は撤去済み。ジャンルプロンプトの正本はすべて `frontend-rs/src/data/genres/prompts.rs`）
 
 ---
 

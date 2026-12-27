@@ -19,6 +19,7 @@ struct Budgets {
     settings_section: usize,
     project_memos: usize,
     craft_notes: usize,
+    genre_context: usize,
     previous_summary: usize,
     current_memo: usize,
 }
@@ -58,6 +59,7 @@ fn budgets(settings: &Value) -> Budgets {
         settings_section: scaled(0.12, 8_000),
         project_memos: scaled(0.08, 5_000),
         craft_notes: scaled(0.04, 2_500),
+        genre_context: scaled(0.06, 3_500),
         previous_summary: scaled(0.035, 2_200),
         current_memo: scaled(0.06, 3_500),
     }
@@ -180,6 +182,19 @@ pub fn build_settings_context(state: &State, settings: &Value) -> String {
         parts.push(format!(
             "【技法ノート（この作品の文体・作劇ルール）】\n{craft_notes}"
         ));
+    }
+
+    if !state.bound_genres.is_empty() {
+        let genre_block = limit_prompt_text(
+            &crate::data::genres::prompts::format_bound_genres_for_writing(&state.bound_genres),
+            budgets.genre_context,
+            "head",
+        );
+        if !genre_block.trim().is_empty() {
+            parts.push(format!(
+                "【採用ジャンル定義・ジャンル知識】\n{genre_block}"
+            ));
+        }
     }
 
     if let Some(current_id) = state.current_episode_id.as_deref() {
@@ -612,5 +627,70 @@ mod tests {
         assert!(context.contains("【技法ノート（この作品の文体・作劇ルール）】"));
         assert!(context.contains("[作品の声] 感情の直接ラベル禁止: 主人公の焦りは心拍ではなく視線の移動と手元の所作で示す。"));
         assert!(context.contains("[禁則・失敗例] 段落末の教訓まとめ回避"));
+    }
+
+    #[test]
+    fn settings_context_includes_bound_genre_blueprint_and_active_knowledge() {
+        use crate::data::genres::models::{
+            BoundGenreSnapshot, Genre, GenreBlueprint, KnowledgeItem,
+        };
+        let mut state = State::default();
+        state.bound_genres = vec![BoundGenreSnapshot {
+            genre: Genre {
+                schema_version: 1,
+                id: "g1".into(),
+                name: "海辺の静かな幻想".into(),
+                aliases: vec![],
+                description: "日常に混じる異変".into(),
+                user_definition: "異変の仕組みを説明せず知覚だけを書く。".into(),
+                notes: String::new(),
+                tags: vec![],
+                status: "active".into(),
+                revision: 2,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            blueprint: Some(GenreBlueprint {
+                schema_version: 1,
+                genre_id: "g1".into(),
+                summary: "要約".into(),
+                reader_contract: "静かな畏怖と余韻を残す。".into(),
+                structural_mechanics: vec!["結末で法則を種明かししない。".into()],
+                prose_and_voice: "短文と具体的な聴覚・触覚を中心に組む。".into(),
+                boundaries_and_prohibitions: vec!["科学的解説を入れるとSFに変質する。".into()],
+                ai_failure_modes: vec!["段落末でテーマを総括してしまう失敗。".into()],
+                coverage_gaps: vec![],
+                style_profile_summary: None,
+                analyzed_source_ids: vec!["s1".into()],
+                provider: "openai".into(),
+                model: "m".into(),
+                updated_at: String::new(),
+            }),
+            active_items: vec![KnowledgeItem {
+                id: "k1".into(),
+                genre_id: "g1".into(),
+                category: "prohibition".into(),
+                title: "超自然の用語化禁止".into(),
+                statement: "現象に固有の設定用語やランク名を付けない。".into(),
+                explanation: String::new(),
+                importance: "core".into(),
+                status: "active".into(),
+                confidence: 0.95,
+                authority: "user_approved_ai".into(),
+                source_references: vec![],
+                chat_references: vec![],
+                created_from_candidate_id: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+        }];
+        let context = build_settings_context(
+            &state,
+            &serde_json::json!({"maxContextTokens":65536,"maxTokens":8192}),
+        );
+        assert!(context.contains("【採用ジャンル定義・ジャンル知識】"));
+        assert!(context.contains("海辺の静かな幻想"));
+        assert!(context.contains("静かな畏怖と余韻を残す。"));
+        assert!(context.contains("超自然の用語化禁止"));
     }
 }

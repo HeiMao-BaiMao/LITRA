@@ -71,6 +71,11 @@ def main() -> int:
             [py, str(skills_dir / "litra-agent-tools/scripts/verify_agent_tools.py"), "--json", *adv_flag],
             True,
         ),
+        (
+            "genre_induction_contracts",
+            [py, str(skills_dir / "litra-genre-workflows/scripts/verify_genre_contracts.py"), "--json", *adv_flag],
+            True,
+        ),
         ("git_diff_whitespace", ["git", "diff", "--check"], False),
     ]
 

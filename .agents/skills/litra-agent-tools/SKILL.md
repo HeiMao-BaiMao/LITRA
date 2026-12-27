@@ -2,13 +2,13 @@
 name: litra-agent-tools
 description: >-
   LITRA のチャットエージェントループ、ツール定義・JSON Schema 検証 (tool_validation)、hashline 原稿編集 ([episodeId#TAG])、エディタ UTF-8/UTF-16 境界、設定エンティティ ID 不変性、ジャンルチャット知識候補フローを調査・追加・検証する開発用 Skill。
-  Build, debug, and validate LITRA's main chat tools (51 tools), genre chat tools (18 tools), tool_validation JSON Schema subset, hashline manuscript patching, direct_writing mode gating, and Tauri tool commands.
-  AI 通信・認証は litra-ai-workflows、生成プロンプト・Craft 監査は litra-prompts-and-craft を併用すること。
+  Build, debug, and validate LITRA's main chat tools (57 tools), genre chat tools (23 tools), tool_validation JSON Schema subset, hashline manuscript patching, direct_writing mode gating, and Tauri tool commands.
+  AI 通信・認証は litra-ai-workflows、生成プロンプト・Craft 監査は litra-prompts-and-craft、文章からのジャンル構築・設計図統合は litra-genre-workflows を併用すること。
 ---
 
 # LITRA エージェントツール・Hashline 原稿編集・ジャンルチャット (`litra-agent-tools`)
 
-LITRA のメインチャット（51 ツール）・ジャンルチャット（18 ツール）のエージェント実行ループ、ツール引数スキーマ検証、hashline パッチ編集、および設定・ジャンルデータの整合性を安全に変更するための開発用 Skill。
+LITRA のメインチャット（57 ツール）・ジャンルチャット（23 ツール）のエージェント実行ループ、ツール引数スキーマ検証、hashline パッチ編集、および設定・ジャンルデータの整合性を安全に変更するための開発用 Skill（文章からのジャンル帰納パイプラインの詳細は [`litra-genre-workflows`](../litra-genre-workflows/SKILL.md) を参照）。
 
 ---
 
@@ -26,8 +26,8 @@ LITRA のメインチャット（51 ツール）・ジャンルチャット（18
 - **Hashline 原稿読み取り・パッチ編集（すべて WASM 側で実行）**:
   - `frontend-rs/src/hashline/`（トークナイザ、パーサ、`[episodeId#TAG]` xxh32 指紋、`InMemorySnapshotStore`、`seen_lines` 検査、LCS 行ずれ自動復旧）
   - `frontend-rs/src/windows/main_app/hashline_tools.rs`（`getEpisodeLines`, `findEpisodeLines`, `editEpisode` → `projects::write_episode` + Tauri `append_edit_log`）
-- **ジャンルチャット・ジャンル知識管理（最大 8 ラウンド）**:
-  - `frontend-rs/src/windows/genre_chat/{mod,tools}.rs`, `frontend-rs/src/data/genres/{prompts,knowledge,analyzer,segmentation,repository}.rs`
+- **ジャンルチャット・ジャンル知識管理（最大 12 ラウンド）**:
+  - `frontend-rs/src/windows/genre_chat/{mod,tools}.rs`, `frontend-rs/src/data/genres/{prompts,knowledge,analyzer,segmentation,repository}.rs`（詳細は [`litra-genre-workflows`](../litra-genre-workflows/SKILL.md)）
 - **現役のバックエンド Tauri コマンド**:
   - `src-tauri/src/tools.rs`: `edit_episode_text_batch`（`editEpisodeBatch` 用）、`append_edit_log`、`get_edit_log`、`list_episodes_with_summaries`、`retrieve_episode_content`、`save_episode_summary*`
   - `src-tauri/src/settings.rs` & `settings/updates.rs`: キャラクター・世界観 CRUD と ID 不変マージ

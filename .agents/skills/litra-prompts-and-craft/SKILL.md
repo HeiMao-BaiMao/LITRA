@@ -24,8 +24,7 @@ LITRA の執筆・査読・改稿・講評・要約・取り込みプロンプ�
   - **LIVE（9個、`include_str!` 参照あり）**: `scene_state_section.txt`, `character_voice_section.txt`, `beat_directive_section.txt`, `targeted_revision.txt`, `feedback.txt`, `summary.txt`, `line_edit_review.txt`, `line_edit_revision.txt`, `tool_call_need.txt`。
   - **DEAD（12個、TS 移植残骸・参照ゼロ・編集禁止）**: `author_instruction.txt`, `character_voices.txt`, `draft.txt`, `plan.txt`, `review.txt`, `revise.txt`, `rewrite.txt`, `scene_state.txt`, `select_candidate.txt`, `select_draft.txt`, `style_fingerprint_section.txt`, `tool_guidance.txt`（例: `revise.txt` を編集しても本番の `old_prompts::revise()` は一切変わらない！）。
 - **`generation/{craft,quality,common_sense}/*.txt` と `system_prompt.txt` は全ファイル LIVE**:
-  - `craft/*.txt`（12個）、`quality/*.txt`（3個）、`common_sense/*.txt`（2個）、`main_app/system_prompt.txt`、`data/genres/prompts.rs`、`imports/{classify,review}.rs` はすべて現役。
-- **`windows/genre_chat/old_genre_prompts/*.txt`（5個）はすべて DEAD**（本番は `frontend-rs/src/data/genres/prompts.rs`）。
+  - `craft/*.txt`（12個）、`quality/*.txt`（3個）、`common_sense/*.txt`（2個）、`main_app/system_prompt.txt`、`data/genres/prompts.rs`、`imports/{classify,review}.rs` はすべて現役（旧 `old_genre_prompts/` は撤去済み。ジャンル帰納・作品紐づけの詳細は [`litra-genre-workflows`](../litra-genre-workflows/SKILL.md) 参照）。
 
 全テンプレートの完全な対応表・プレースホルダー・既知のドリフト注意点は [`references/template-inventory-and-traps.md`](./references/template-inventory-and-traps.md) を参照。
 
@@ -86,5 +85,5 @@ LITRA の執筆・査読・改稿・講評・要約・取り込みプロンプ�
 ## 4. 詳細リファレンスと付属スクリプト
 
 - [`references/pipeline-and-settings-map.md`](./references/pipeline-and-settings-map.md): `continue_story` 全 12 ステージ、`rewrite_passage` / `line_edit` / `feedback` / `summary` / `imports` の実行フロー、全 18 設定フラグ、`prompt_context.rs` 文字数予算式、機械検査 (`draft_checks`) 詳細
-- [`references/template-inventory-and-traps.md`](./references/template-inventory-and-traps.md): 全 `.txt` テンプレート（LIVE 26 + `system_prompt.txt` / DEAD 17）のプレースホルダー・`<reference_data>` タグ・出力スキーマ一覧と既知のドリフト注意点
+- [`references/template-inventory-and-traps.md`](./references/template-inventory-and-traps.md): 全 `.txt` テンプレート（LIVE 27 / DEAD 12）のプレースホルダー・`<reference_data>` タグ・出力スキーマ一覧と既知のドリフト注意点
 - [`scripts/verify_prompt_contracts.py`](./scripts/verify_prompt_contracts.py): `include_str!` 生死境界、`{{placeholder}}` 完全一致、`.replace()` 禁止、`<reference_data>` 構築箇所、設定キー一致の静的検証スクリプト

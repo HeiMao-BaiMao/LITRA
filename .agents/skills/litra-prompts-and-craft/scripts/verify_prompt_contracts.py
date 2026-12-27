@@ -22,11 +22,6 @@ KNOWN_DEAD_TXT = {
     "frontend-rs/src/windows/main_app/generation/old_prompts/select_draft.txt",
     "frontend-rs/src/windows/main_app/generation/old_prompts/style_fingerprint_section.txt",
     "frontend-rs/src/windows/main_app/generation/old_prompts/tool_guidance.txt",
-    "frontend-rs/src/windows/genre_chat/old_genre_prompts/chat_messages_text.txt",
-    "frontend-rs/src/windows/genre_chat/old_genre_prompts/genre_chat_messages.txt",
-    "frontend-rs/src/windows/genre_chat/old_genre_prompts/knowledge_extraction.txt",
-    "frontend-rs/src/windows/genre_chat/old_genre_prompts/segment_analysis.txt",
-    "frontend-rs/src/windows/genre_chat/old_genre_prompts/source_synthesis.txt",
 }
 
 TS_ARTIFACT_RE = re.compile(

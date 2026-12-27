@@ -1,1 +1,0 @@
---- {roleLabel} ---\n{message.content}

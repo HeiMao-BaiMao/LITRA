@@ -9,7 +9,7 @@
 
 ---
 
-## 1. メインチャット全 51 ツール一覧とゲーティング
+## 1. メインチャット全 57 ツール一覧とゲーティング
 
 `available_definitions(direct_creative_edit, has_episode)` による公開フィルタ:
 - `direct_creative_edit == true`（直接執筆モード ON）: **`continuePassage`, `rewritePassage`, `lineEditPassage` を非公開・実行拒否**
@@ -56,8 +56,10 @@
 - `getCraftNotes()` → `"craft-notes"` 一覧取得
 - `checkCommonSense(passage)` → `"judgment"` 構造化出力で暦・季節・学年・物理因果・制度の破綻を検査（特に `direct_writing` での `editEpisode` 後に使用）
 
-### E. ジャンル知識読み取り (`agent_tools/genre.rs` — 9 ツール、すべて読み取り専用)
-- `listGenres`, `getGenreOverview`, `listGenreKnowledge`, `getGenreKnowledgeItem`, `listGenreSources`, `getGenreSource`, `searchGenreSourceText`, `listGenreAnalyses`, `getGenreAnalysis`
+### E. ジャンル構築・作品紐づけ・知識参照 (`agent_tools/genre.rs` — 15 ツール)
+- 文章からのジャンル構築・設計図統合: `createGenreFromTexts(name, sources: 1..=10, description?, userDefinition?, notes?, bindToProject?)`, `addTextToGenre(genreId, title, content, ..., analyzeAndSynthesize?)`, `synthesizeGenreBlueprint(genreId, applyDescriptionIfEmpty?)`
+- 作品プロジェクトへの紐づけ: `getProjectGenres()`, `setProjectGenres(genreIds: 0..=5)`
+- 参照・検索: `listGenres`, `getGenreOverview`, `getGenreBlueprint`, `listGenreKnowledge`, `getGenreKnowledgeItem`, `listGenreSources`, `getGenreSource`, `searchGenreSourceText`, `listGenreAnalyses`, `getGenreAnalysis`
 
 ---
 
@@ -80,16 +82,16 @@
 
 ---
 
-## 3. ジャンルチャット（全 18 ツール）と知識承認モデル (`windows/genre_chat/`)
+## 3. ジャンルチャット（全 23 ツール）と知識承認モデル (`windows/genre_chat/`)
 
 - **エージェントループ (`windows/genre_chat/tools.rs`)**:
-  - `MAX_TOOL_ROUNDS = 8`、`"chat"` ロール、`tool_validation::validate_call` 適用あり。
-  - メインチャットと異なり `verify_tool_call_need`・重複サーキットブレーカー・可視ツールカードは持たない。二重送信防止は `State.chat_in_flight` で同期的にロックする。
-- **18 ツール内訳**:
-  - 会話・添付 (2): `readGenreChatHistory`, `readGenreChatAttachment`（1,200字超の小説文や 2,000字超の長文は送信時に自動添付ファイル化）
-  - メタデータ直接更新 (2): `updateGenreUserDefinition`, `updateGenreNotes`
+  - `MAX_TOOL_ROUNDS = 12`、重複遮断 `MAX_DUPLICATE_CALLS = 2`、ツール結果後の空応答合成リトライ (`forced_tool_choice = "none"`)、構造化メッセージ履歴（長文添付の `<reference_data>` プレビュー自動圧縮）、`"chat"` ロール、`tool_validation::validate_call` 適用あり。二重送信防止は `State.chat_in_flight` で同期的にロックする。
+- **23 ツール内訳**（詳細は [`litra-genre-workflows`](../../litra-genre-workflows/SKILL.md) 参照）:
+  - 会話・添付 (2): `readGenreChatHistory`, `readGenreChatAttachment`
+  - メタデータ直接更新 (3): `updateGenreUserDefinition`, `updateGenreNotes`, `updateGenreMetadata`
+  - 文章登録・分析・設計図統合 (4): `registerGenreSource`, `updateGenreSourceMetadata`, `analyzeGenreSource`, `synthesizeGenreBlueprint`
   - 資料・分析参照 (6): `listGenreSources`, `readGenreSourceMetadata`, `readGenreSourceSegment`, `searchGenreSourceText`, `listGenreAnalyses`, `readGenreAnalysis`
-  - 知識参照・候補提案 (6): `listGenreKnowledge`, `readGenreKnowledgeItem`, `listGenreKnowledgeCandidates`, `proposeGenreKnowledgeItem`（17 カテゴリ enum、5 重要度 enum）, `proposeGenreKnowledgeUpdate`, `proposeGenreKnowledgeDisable`
+  - 知識参照・候補提案 (6): `listGenreKnowledge`, `readGenreKnowledgeItem`, `listGenreKnowledgeCandidates`, `proposeGenreKnowledgeItem` (`action="create"`), `proposeGenreKnowledgeUpdate` (`action="update"`), `proposeGenreKnowledgeDisable` (`action="disable"`)
   - スレッド整理補助 (2): `proposeThreadSummary`, `proposeChatConclusions`
 - **権限境界 (`data/genres/knowledge.rs`)**:
   - AI ツール（および `analyzer::analyze` の 3 段資料分析）が作成できるのは `status: "pending"` の候補のみ（`revision` は増えない）。

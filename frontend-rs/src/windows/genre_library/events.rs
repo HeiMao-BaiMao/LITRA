@@ -6,15 +6,25 @@ use std::{
 use js_sys::Reflect;
 use serde::Serialize;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
-use wasm_bindgen_futures::spawn_local;
-use web_sys::{Document, Element, Event, HtmlInputElement, HtmlTextAreaElement};
-
-use crate::{
-    data::genres::{analyzer, knowledge, models::GenreUpdate, repository, sources},
-    runtime::{invoke, tauri},
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    Document, Element, Event, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement,
 };
 
-use super::{refresh_current, refresh_list, report_error, select, State, Tab};
+use crate::{
+    data::genres::{
+        analyzer::{self, AnalyzeOptions},
+        knowledge,
+        models::{GenreUpdate, SourceCreateOptions},
+        repository, sources,
+    },
+    runtime::{ai, invoke, tauri},
+};
+
+use super::{
+    load_latest_analysis_for_source, refresh_current, refresh_list, report_error, select, State,
+    Tab,
+};
 
 pub fn bind(document: &Document, state: Rc<RefCell<State>>) -> Result<(), JsValue> {
     bind_click(document, Rc::clone(&state))?;
@@ -104,11 +114,14 @@ async fn handle_action(
             }
         }
         "new-genre" => {
-            if let Some(name) = prompt("新しいジャンル名を入力してください", None)
-            {
+            if let Some(name) = prompt("新しいジャンル名を入力してください", None) {
                 let genre = repository::create(name.trim()).await?;
                 refresh_list(document, state).await?;
                 select(document, state, genre.id).await?;
+                // 作成直後はすぐ文章を貼り付けられるよう資料タブを開く
+                state.borrow_mut().current_tab = Tab::Sources;
+                state.borrow_mut().show_import_form = true;
+                super::render::all(document, &state.borrow())?;
             }
         }
         "select" => {
@@ -149,6 +162,8 @@ async fn handle_action(
                         current.genre = None;
                         current.sources.clear();
                         current.knowledge = None;
+                        current.blueprint = None;
+                        current.latest_analysis = None;
                     }
                     refresh_list(document, state).await?;
                 }
@@ -158,11 +173,45 @@ async fn handle_action(
         "tab-sources" => set_tab(document, state, Tab::Sources)?,
         "tab-analysis" => set_tab(document, state, Tab::Analysis)?,
         "tab-knowledge" => set_tab(document, state, Tab::Knowledge)?,
-        "import-source" => import_source(document, state).await?,
+        "import-source" => {
+            if state.borrow().current_genre_id.is_some() {
+                let mut current = state.borrow_mut();
+                current.current_tab = Tab::Sources;
+                current.show_import_form = true;
+                super::render::all(document, &current)?;
+            }
+        }
+        "cancel-import-source" => {
+            state.borrow_mut().show_import_form = false;
+            super::render::all(document, &state.borrow())?;
+        }
+        "save-imported-source" => {
+            let _ = save_source_from_form(document, state).await?;
+        }
+        "save-and-analyze-source" => {
+            if let Some(source_id) = save_source_from_form(document, state).await? {
+                state.borrow_mut().current_source_id = Some(source_id.clone());
+                state.borrow_mut().current_tab = Tab::Analysis;
+                super::render::all(document, &state.borrow())?;
+                run_single_analysis_and_blueprint(document, state, Some(source_id), true).await?;
+            }
+        }
         "choose-source" => {
-            if let Some(id) = id {
-                state.borrow_mut().current_source_id = Some(id);
-                set_tab(document, state, Tab::Analysis)?;
+            if let Some(source_id) = id {
+                let (genre_id, source_list) = {
+                    let current = state.borrow();
+                    (current.current_genre_id.clone(), current.sources.clone())
+                };
+                let latest = if let Some(gid) = genre_id.as_deref() {
+                    load_latest_analysis_for_source(gid, &source_list, Some(&source_id)).await
+                } else {
+                    None
+                };
+                let mut current = state.borrow_mut();
+                current.current_source_id = Some(source_id);
+                current.latest_analysis = latest;
+                current.current_tab = Tab::Analysis;
+                super::render::all(document, &current)?;
             }
         }
         "view-source" => {
@@ -170,9 +219,11 @@ async fn handle_action(
             if let (Some(genre_id), Some(source_id)) = (genre_id, id) {
                 let source = sources::load(&genre_id, &source_id).await?;
                 alert(&format!(
-                    "{}（{}セグメント）\n\n{}",
+                    "{}（{} / {}セグメント / {}文字）\n\n{}",
                     source.metadata.title,
+                    source.metadata.source_role,
                     source.segments.len(),
+                    source.metadata.character_count,
                     source.content.chars().take(2000).collect::<String>()
                 ));
             }
@@ -221,52 +272,176 @@ async fn handle_action(
                 refresh_current(document, state).await?;
             }
         }
-        "open-chat" => open_chat(state).await?,
-        "analyze-source" => {
-            let current = state.borrow();
-            let Some(genre_id) = current.current_genre_id.clone() else {
-                return Ok(());
-            };
-            let source_id = id
-                .or_else(|| current.current_source_id.clone())
-                .or_else(|| current.sources.first().map(|source| source.id.clone()));
-            let genre_name = current
-                .genre
-                .as_ref()
-                .map(|genre| genre.name.clone())
-                .unwrap_or_default();
-            drop(current);
-            if let Some(source_id) = source_id {
-                if let Some(status) = document.get_element_by_id("analysis-status") {
-                    status.set_text_content(Some("Rust AIで分析中…"));
-                }
-                let cancelled = Rc::new(Cell::new(false));
-                let mut on_progress = |completed: usize, total: usize, failed: usize| {
-                    if let Some(status) = document.get_element_by_id("analysis-status") {
-                        let label = if failed > 0 {
-                            format!("セグメント分析中 ({completed}/{total}, 失敗 {failed})…")
-                        } else {
-                            format!("セグメント分析中 ({completed}/{total})…")
-                        };
-                        status.set_text_content(Some(&label));
-                    }
-                };
-                let count = analyzer::analyze(
-                    &genre_id,
-                    &source_id,
-                    &genre_name,
-                    &mut on_progress,
-                    &cancelled,
-                )
-                .await?;
-                if let Some(status) = document.get_element_by_id("analysis-status") {
-                    status.set_text_content(Some(&format!("分析完了: 知識候補 {count} 件")));
-                }
+        "accept-high-confidence" => {
+            let genre_id = { state.borrow().current_genre_id.clone() };
+            if let Some(genre_id) = genre_id {
+                let accepted = knowledge::accept_high_confidence_candidates(&genre_id, 0.75).await?;
                 refresh_current(document, state).await?;
+                set_status(
+                    document,
+                    &format!("確信度 75% 以上の知識候補を {accepted} 件採用しました。"),
+                );
             }
+        }
+        "open-chat" => open_chat(state).await?,
+        "cancel-analysis" => {
+            let cancel_cell = state.borrow().analysis_cancel.clone();
+            cancel_cell.set(true);
+            ai::cancel_active();
+            state.borrow_mut().is_analyzing = false;
+            set_status(document, "分析を停止しました。");
+            super::render::all(document, &state.borrow())?;
+        }
+        "analyze-source" => {
+            run_single_analysis_and_blueprint(document, state, id, false).await?;
+        }
+        "synthesize-blueprint" => {
+            run_blueprint_only(document, state).await?;
+        }
+        "build-blueprint-all" => {
+            run_batch_analysis_and_blueprint(document, state).await?;
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn begin_analysis_guard(
+    document: &Document,
+    state: &Rc<RefCell<State>>,
+) -> Result<Option<(String, String, Rc<Cell<bool>>)>, JsValue> {
+    let mut current = state.borrow_mut();
+    if current.is_analyzing {
+        return Ok(None);
+    }
+    let Some(genre_id) = current.current_genre_id.clone() else {
+        return Ok(None);
+    };
+    let genre_name = current
+        .genre
+        .as_ref()
+        .map(|g| g.name.clone())
+        .unwrap_or_default();
+    let cancel = Rc::new(Cell::new(false));
+    current.is_analyzing = true;
+    current.analysis_cancel = Rc::clone(&cancel);
+    super::render::all(document, &current)?;
+    Ok(Some((genre_id, genre_name, cancel)))
+}
+
+async fn finish_analysis_guard(document: &Document, state: &Rc<RefCell<State>>) -> Result<(), JsValue> {
+    state.borrow_mut().is_analyzing = false;
+    refresh_current(document, state).await
+}
+
+async fn run_single_analysis_and_blueprint(
+    document: &Document,
+    state: &Rc<RefCell<State>>,
+    explicit_source_id: Option<String>,
+    also_synthesize_blueprint: bool,
+) -> Result<(), JsValue> {
+    let source_id = explicit_source_id.or_else(|| {
+        let current = state.borrow();
+        current
+            .current_source_id
+            .clone()
+            .or_else(|| current.sources.first().map(|s| s.id.clone()))
+    });
+    let Some(source_id) = source_id else {
+        return Ok(());
+    };
+    let Some((genre_id, genre_name, cancel)) = begin_analysis_guard(document, state)? else {
+        return Ok(());
+    };
+
+    set_status(document, "資料を3段階構造分析＋文体指紋計測中…");
+    let mut on_progress = |completed: usize, total: usize, failed: usize| {
+        let label = if failed > 0 {
+            format!("セグメント分析中 ({completed}/{total}, 失敗 {failed})…")
+        } else {
+            format!("セグメント分析中 ({completed}/{total})…")
+        };
+        set_status(document, &label);
+    };
+
+    let res = analyzer::analyze(&genre_id, &source_id, &genre_name, &mut on_progress, &cancel).await;
+    match res {
+        Ok(mut count) => {
+            if also_synthesize_blueprint && !cancel.get() {
+                set_status(document, "全分析済み資料からジャンル設計図（Blueprint）を統合中…");
+                if let Ok((_, bp_added)) = analyzer::synthesize_blueprint(
+                    &genre_id,
+                    true,
+                    AnalyzeOptions::default(),
+                    &cancel,
+                )
+                .await
+                {
+                    count += bp_added;
+                }
+            }
+            finish_analysis_guard(document, state).await?;
+            set_status(
+                document,
+                &format!("分析完了: 新規知識候補 {count} 件（「知識」タブで確認・採用できます）"),
+            );
+            Ok(())
+        }
+        Err(err) => {
+            let _ = finish_analysis_guard(document, state).await;
+            Err(err)
+        }
+    }
+}
+
+async fn run_blueprint_only(
+    document: &Document,
+    state: &Rc<RefCell<State>>,
+) -> Result<(), JsValue> {
+    let Some((genre_id, _, cancel)) = begin_analysis_guard(document, state)? else {
+        return Ok(());
+    };
+    set_status(document, "分析済み資料と採用済み知識からジャンル設計図（Blueprint）を統合中…");
+    let res =
+        analyzer::synthesize_blueprint(&genre_id, true, AnalyzeOptions::default(), &cancel).await;
+    let _ = finish_analysis_guard(document, state).await;
+    let (_, added) = res?;
+    set_status(
+        document,
+        &format!("ジャンル設計図を更新しました（横断候補 {added} 件追加）。"),
+    );
+    Ok(())
+}
+
+async fn run_batch_analysis_and_blueprint(
+    document: &Document,
+    state: &Rc<RefCell<State>>,
+) -> Result<(), JsValue> {
+    let Some((genre_id, _, cancel)) = begin_analysis_guard(document, state)? else {
+        return Ok(());
+    };
+    state.borrow_mut().current_tab = Tab::Analysis;
+    super::render::all(document, &state.borrow())?;
+
+    let mut on_stage = |stage: &str| set_status(document, stage);
+    let res = analyzer::build_genre_from_texts(
+        &genre_id,
+        Vec::new(),
+        true,
+        AnalyzeOptions::default(),
+        &mut on_stage,
+        &cancel,
+    )
+    .await;
+    let _ = finish_analysis_guard(document, state).await;
+    let report = res?;
+    set_status(
+        document,
+        &format!(
+            "一括分析・設計図統合が完了しました（分析資料 {} 件 / 新規候補 {} 件）。",
+            report.analyzed_sources, report.total_candidates_added
+        ),
+    );
     Ok(())
 }
 
@@ -279,6 +454,85 @@ fn bind_change(document: &Document, state: Rc<RefCell<State>>) -> Result<(), JsV
         else {
             return;
         };
+
+        // 1. ローカルテキストファイル (.txt / .md) 選択時の自動読み込み
+        if element.id() == "source-file-input" {
+            if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
+                if let Some(file) = input.files().and_then(|files| files.get(0)) {
+                    let file_name = file.name();
+                    let doc = document_for_event.clone();
+                    spawn_local(async move {
+                        if let Ok(text_val) = JsFuture::from(file.text()).await {
+                            if let Some(text) = text_val.as_string() {
+                                if let Some(area) = doc
+                                    .get_element_by_id("import-source-content")
+                                    .and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
+                                {
+                                    area.set_value(&text);
+                                }
+                                if let Some(title_el) = doc
+                                    .get_element_by_id("import-source-title")
+                                    .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+                                {
+                                    if title_el.value().trim().is_empty() {
+                                        let stem = file_name
+                                            .rsplit_once('.')
+                                            .map(|(s, _)| s)
+                                            .unwrap_or(&file_name);
+                                        title_el.set_value(stem);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            return;
+        }
+
+        // 2. 分析タブの資料切り替えドロップダウン
+        if element.id() == "analysis-source-select" {
+            if let Ok(sel) = element.clone().dyn_into::<HtmlSelectElement>() {
+                let source_id = sel.value();
+                let doc = document_for_event.clone();
+                let st = Rc::clone(&state);
+                spawn_local(async move {
+                    let (genre_id, source_list) = {
+                        let cur = st.borrow();
+                        (cur.current_genre_id.clone(), cur.sources.clone())
+                    };
+                    let latest = if let Some(gid) = genre_id.as_deref() {
+                        load_latest_analysis_for_source(gid, &source_list, Some(&source_id)).await
+                    } else {
+                        None
+                    };
+                    let mut cur = st.borrow_mut();
+                    cur.current_source_id = Some(source_id);
+                    cur.latest_analysis = latest;
+                    let _ = super::render::all(&doc, &cur);
+                });
+            }
+            return;
+        }
+
+        // 3. 役割選択に応じた好み（手本 / 回避）の連動初期値
+        if element.id() == "import-source-role" {
+            if let Ok(role_sel) = element.clone().dyn_into::<HtmlSelectElement>() {
+                if let Some(pref_sel) = document_for_event
+                    .get_element_by_id("import-source-preference")
+                    .and_then(|e| e.dyn_into::<HtmlSelectElement>().ok())
+                {
+                    match role_sel.value().as_str() {
+                        "counter_example" => pref_sel.set_value("avoid"),
+                        "primary_example" => pref_sel.set_value("emulate"),
+                        "reference" => pref_sel.set_value("neutral"),
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+
         let Some(field) = element.get_attribute("data-genre-field") else {
             return;
         };
@@ -328,21 +582,67 @@ fn set_tab(document: &Document, state: &Rc<RefCell<State>>, tab: Tab) -> Result<
     super::render::all(document, &state.borrow())
 }
 
-async fn import_source(document: &Document, state: &Rc<RefCell<State>>) -> Result<(), JsValue> {
+fn input_value(document: &Document, id: &str) -> String {
+    document
+        .get_element_by_id(id)
+        .and_then(|el| {
+            el.clone()
+                .dyn_into::<HtmlInputElement>()
+                .map(|i| i.value())
+                .or_else(|_| {
+                    el.clone()
+                        .dyn_into::<HtmlTextAreaElement>()
+                        .map(|t| t.value())
+                })
+                .or_else(|_| el.dyn_into::<HtmlSelectElement>().map(|s| s.value()))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+async fn save_source_from_form(
+    document: &Document,
+    state: &Rc<RefCell<State>>,
+) -> Result<Option<String>, JsValue> {
     let Some(genre_id) = state.borrow().current_genre_id.clone() else {
-        return Ok(());
+        return Ok(None);
     };
-    let Some(title) = prompt("資料のタイトルを入力してください", None) else {
-        return Ok(());
+    let title = input_value(document, "import-source-title");
+    let content = input_value(document, "import-source-content");
+    if content.trim().is_empty() {
+        alert("資料の本文を入力するか、テキストファイルを選択してください。");
+        return Ok(None);
+    }
+    let effective_title = if title.trim().is_empty() {
+        content
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| l.trim().trim_start_matches('#').trim().chars().take(40).collect())
+            .unwrap_or_else(|| "参考資料".into())
+    } else {
+        title.trim().to_owned()
     };
-    let Some(content) = prompt("資料の本文を入力してください（Markdown形式）", None)
-    else {
-        return Ok(());
+    let opts = SourceCreateOptions {
+        author: input_value(document, "import-source-author"),
+        source_role: Some(input_value(document, "import-source-role")),
+        preference: Some(input_value(document, "import-source-preference")),
+        source_type: Some(input_value(document, "import-source-type")),
+        source_note: input_value(document, "import-source-note"),
+        user_interpretation: String::new(),
     };
-    let source = sources::create(&genre_id, title.trim(), content.trim()).await?;
-    state.borrow_mut().current_source_id = Some(source.metadata.id);
-    state.borrow_mut().current_tab = Tab::Analysis;
-    refresh_current(document, state).await
+    let created = sources::create_with_options(&genre_id, &effective_title, &content, opts).await?;
+    let source_id = created.metadata.id;
+    state.borrow_mut().show_import_form = false;
+    state.borrow_mut().current_source_id = Some(source_id.clone());
+    refresh_current(document, state).await?;
+    set_status(
+        document,
+        &format!(
+            "資料「{}」を登録しました（{}セグメント）。",
+            created.metadata.title, created.metadata.segment_count
+        ),
+    );
+    Ok(Some(source_id))
 }
 
 async fn create_knowledge(document: &Document, state: &Rc<RefCell<State>>) -> Result<(), JsValue> {
@@ -352,7 +652,7 @@ async fn create_knowledge(document: &Document, state: &Rc<RefCell<State>>) -> Re
     let Some(title) = prompt("知識のタイトル", None) else {
         return Ok(());
     };
-    let Some(statement) = prompt("知識の内容", None) else {
+    let Some(statement) = prompt("知識の内容（執筆・査読で守るべき原則）", None) else {
         return Ok(());
     };
     knowledge::create_item(&genre_id, title, statement).await?;
@@ -399,6 +699,12 @@ async fn open_chat(state: &Rc<RefCell<State>>) -> Result<(), JsValue> {
     invoke::invoke::<_, ()>("open_genre_chat_window", &OpenChatArgs { genre_id: &id }).await
 }
 
+fn set_status(document: &Document, text: &str) {
+    if let Some(status) = document.get_element_by_id("analysis-status") {
+        status.set_text_content(Some(text));
+    }
+}
+
 fn prompt(message: &str, default: Option<&str>) -> Option<String> {
     let window = web_sys::window()?;
     let value = match default {
@@ -421,7 +727,7 @@ fn alert(message: &str) {
 }
 fn split(value: &str) -> Vec<String> {
     value
-        .split(',')
+        .split(['、', ','])
         .map(str::trim)
         .filter(|item| !item.is_empty())
         .map(str::to_owned)

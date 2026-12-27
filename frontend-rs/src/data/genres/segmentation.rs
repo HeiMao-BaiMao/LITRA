@@ -1,8 +1,11 @@
-//! Source-text segmentation — ported from `legacy-ts-archive/src/genres/segmentation.ts`.
+//! Source-text segmentation and UTF-8-safe segment extraction/search.
 //!
 //! Splits a source text into segments by detecting headings (`# …`), chapter
 //! markers (`第X話/章/節`), and scene breaks (`***`, `---`, etc.), then further
 //! splits overly long segments by paragraphs and merges very small ones.
+//!
+//! All offsets (`start_offset`, `end_offset`) are guaranteed UTF-8 byte offsets
+//! into LF-normalized source text (`normalize_line_endings`).
 
 use regex::Regex;
 use wasm_bindgen::JsValue;
@@ -11,10 +14,6 @@ use crate::runtime::tauri;
 
 use super::hash::compute_text_hash;
 use super::models::SourceSegment;
-
-// ---------------------------------------------------------------------------
-// Options
-// ---------------------------------------------------------------------------
 
 /// Tuning knobs for [`segment_source_text`].
 pub struct SegmentationOptions {
@@ -33,19 +32,70 @@ impl Default for SegmentationOptions {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-fn normalize_line_endings(text: &str) -> String {
+pub fn normalize_line_endings(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Collect byte-offsets where the text should be split.
+/// Safe UTF-8 byte-range slice with clamping and char-boundary alignment.
+pub fn safe_byte_slice(text: &str, start: usize, end: usize) -> &str {
+    let mut s = start.min(text.len());
+    let mut e = end.min(text.len()).max(s);
+    while s > 0 && !text.is_char_boundary(s) {
+        s -= 1;
+    }
+    while e > s && !text.is_char_boundary(e) {
+        e -= 1;
+    }
+    &text[s..e]
+}
+
+/// Extract a segment's exact text safely even if the stored file had unnormalized CRLF
+/// or stale byte bounds.
+pub fn extract_segment_content(source_text: &str, segment: &SourceSegment) -> String {
+    if source_text.contains('\r') {
+        let normalized = normalize_line_endings(source_text);
+        safe_byte_slice(&normalized, segment.start_offset, segment.end_offset).to_owned()
+    } else {
+        safe_byte_slice(source_text, segment.start_offset, segment.end_offset).to_owned()
+    }
+}
+
+/// Unicode-safe case-insensitive substring search returning a bounded snippet around the first hit.
 ///
-/// Positions come from three regex families (headings, chapter markers, scene
-/// breaks) plus paragraph boundaries (an empty line followed by a non-empty,
-/// non-scene-break line).
+/// Unlike `text.to_lowercase().find(&query_lower)`—which produces byte offsets into the
+/// lowercased string that can diverge from `text`'s UTF-8 byte offsets (e.g. `İ`, `K`)—this
+/// maps each lowercased `char` back to its exact `(start_byte, end_byte)` in `text`.
+pub fn find_case_insensitive_snippet(
+    text: &str,
+    query: &str,
+    context_bytes: usize,
+) -> Option<String> {
+    let query_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    if query_chars.is_empty() {
+        return None;
+    }
+    let mut lowered_chars: Vec<char> = Vec::with_capacity(text.len() / 2 + 1);
+    let mut orig_spans: Vec<(usize, usize)> = Vec::with_capacity(text.len() / 2 + 1);
+    for (byte_idx, ch) in text.char_indices() {
+        let end_idx = byte_idx + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            lowered_chars.push(lc);
+            orig_spans.push((byte_idx, end_idx));
+        }
+    }
+    if lowered_chars.len() < query_chars.len() {
+        return None;
+    }
+    let hit_pos = lowered_chars
+        .windows(query_chars.len())
+        .position(|window| window == query_chars.as_slice())?;
+    let match_start = orig_spans[hit_pos].0;
+    let match_end = orig_spans[hit_pos + query_chars.len() - 1].1;
+    let snippet_start = match_start.saturating_sub(context_bytes);
+    let snippet_end = (match_end + context_bytes).min(text.len());
+    Some(safe_byte_slice(text, snippet_start, snippet_end).to_owned())
+}
+
 fn find_split_positions(text: &str) -> Vec<usize> {
     let heading_re = Regex::new(r"(?m)^(#{1,6}\s+.+)$").unwrap();
     let chapter_re =
@@ -63,7 +113,6 @@ fn find_split_positions(text: &str) -> Vec<usize> {
         }
     }
 
-    // Paragraph boundaries: empty line → non-empty, non-scene-break line.
     let mut offset: usize = 0;
     let lines: Vec<&str> = text.split('\n').collect();
     for i in 0..lines.len().saturating_sub(1) {
@@ -73,7 +122,7 @@ fn find_split_positions(text: &str) -> Vec<usize> {
             && !next_line.trim().is_empty()
             && !scene_break_re.is_match(next_line)
         {
-            let candidate = offset + line.len() + 1; // +1 for '\n'
+            let candidate = offset + line.len() + 1;
             if candidate < text.len() {
                 positions.insert(candidate);
             }
@@ -85,106 +134,140 @@ fn find_split_positions(text: &str) -> Vec<usize> {
     positions.into_iter().collect()
 }
 
-/// Split `text` into chunks of at most `max_chars` bytes, breaking at paragraph
-/// boundaries (`\n\n` or more).
-fn split_by_paragraphs(text: &str, max_chars: usize) -> Vec<String> {
+/// Split `text` into `(rel_start, rel_end)` byte spans of at most `max_chars` bytes,
+/// preserving exact slice positions inside `text`.
+fn split_spans_by_paragraphs(text: &str, max_chars: usize) -> Vec<(usize, usize)> {
     let para_re = Regex::new(r"\n{2,}").unwrap();
-    let paragraphs: Vec<&str> = para_re
-        .split(text)
-        .filter(|p| !p.trim().is_empty())
-        .collect();
+    let mut para_spans: Vec<(usize, usize)> = Vec::new();
+    let mut cursor = 0usize;
+    for m in para_re.find_iter(text) {
+        if let Some(trimmed) = trimmed_subspan(text, cursor, m.start()) {
+            para_spans.push(trimmed);
+        }
+        cursor = m.end();
+    }
+    if let Some(trimmed) = trimmed_subspan(text, cursor, text.len()) {
+        para_spans.push(trimmed);
+    }
+    if para_spans.is_empty() {
+        return trimmed_subspan(text, 0, text.len()).into_iter().collect();
+    }
 
-    let mut chunks: Vec<String> = Vec::new();
-    let mut current = String::new();
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
+    let mut group: Option<(usize, usize)> = None;
 
-    for paragraph in &paragraphs {
-        if paragraph.len() > max_chars {
-            if !current.is_empty() {
-                chunks.push(current.trim().to_owned());
-                current.clear();
+    for (p_start, p_end) in para_spans {
+        if p_end - p_start > max_chars {
+            if let Some(g) = group.take() {
+                chunks.push(g);
             }
-            chunks.extend(split_long_paragraph(paragraph, max_chars));
+            for (s_rel_start, s_rel_end) in
+                split_long_paragraph_spans(&text[p_start..p_end], max_chars)
+            {
+                chunks.push((p_start + s_rel_start, p_start + s_rel_end));
+            }
             continue;
         }
-
-        if current.len() + paragraph.len() + 2 > max_chars && !current.is_empty() {
-            chunks.push(current.trim().to_owned());
-            current = (*paragraph).to_owned();
-        } else if current.is_empty() {
-            current = (*paragraph).to_owned();
-        } else {
-            current.push_str("\n\n");
-            current.push_str(paragraph);
+        match group {
+            None => group = Some((p_start, p_end)),
+            Some((g_start, _)) if p_end - g_start <= max_chars => {
+                group = Some((g_start, p_end));
+            }
+            Some(g) => {
+                chunks.push(g);
+                group = Some((p_start, p_end));
+            }
         }
     }
 
-    if !current.is_empty() {
-        chunks.push(current.trim().to_owned());
+    if let Some(g) = group {
+        chunks.push(g);
     }
-
-    if chunks.is_empty() {
-        vec![text.to_owned()]
-    } else {
-        chunks
-    }
+    chunks
 }
 
-/// Split a single long paragraph by sentence boundaries, falling back to
-/// hard byte-boundary splits for sentences that still exceed `max_chars`.
-fn split_long_paragraph(paragraph: &str, max_chars: usize) -> Vec<String> {
+fn split_long_paragraph_spans(paragraph: &str, max_chars: usize) -> Vec<(usize, usize)> {
     let sentence_re = Regex::new(r"[^。！？.!?\n]+[。！？.!?]?").unwrap();
-    let sentences: Vec<&str> = sentence_re
+    let sentence_spans: Vec<(usize, usize)> = sentence_re
         .find_iter(paragraph)
-        .map(|m| m.as_str())
+        .filter_map(|m| trimmed_subspan(paragraph, m.start(), m.end()))
         .collect();
-    let sentences: Vec<&str> = if sentences.is_empty() {
-        vec![paragraph]
-    } else {
-        sentences
-    };
+    if sentence_spans.is_empty() {
+        return hard_split_spans(paragraph, 0, paragraph.len(), max_chars);
+    }
 
-    let mut chunks: Vec<String> = Vec::new();
-    let mut current = String::new();
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
+    let mut group: Option<(usize, usize)> = None;
 
-    for sentence in &sentences {
-        if sentence.len() > max_chars {
-            if !current.is_empty() {
-                chunks.push(current.trim().to_owned());
-                current.clear();
+    for (s_start, s_end) in sentence_spans {
+        if s_end - s_start > max_chars {
+            if let Some(g) = group.take() {
+                chunks.push(g);
             }
-            // Hard-split at char boundaries.
-            let mut start = 0;
-            while start < sentence.len() {
-                let mut end = (start + max_chars).min(sentence.len());
-                while end > start && !sentence.is_char_boundary(end) {
-                    end -= 1;
-                }
-                chunks.push(sentence[start..end].to_owned());
-                start = end;
-            }
+            chunks.extend(hard_split_spans(paragraph, s_start, s_end, max_chars));
             continue;
         }
-
-        if current.len() + sentence.len() > max_chars && !current.is_empty() {
-            chunks.push(current.trim().to_owned());
-            current = (*sentence).to_owned();
-        } else {
-            current.push_str(sentence);
+        match group {
+            None => group = Some((s_start, s_end)),
+            Some((g_start, _)) if s_end - g_start <= max_chars => {
+                group = Some((g_start, s_end));
+            }
+            Some(g) => {
+                chunks.push(g);
+                group = Some((s_start, s_end));
+            }
         }
     }
-
-    if !current.is_empty() {
-        chunks.push(current.trim().to_owned());
+    if let Some(g) = group {
+        chunks.push(g);
     }
-
-    if chunks.is_empty() {
-        vec![paragraph.to_owned()]
-    } else {
-        chunks
-    }
+    chunks
 }
 
-/// Merge segments whose byte-length is below `min_chars` into adjacent segments.
+fn hard_split_spans(
+    text: &str,
+    mut start: usize,
+    end: usize,
+    max_chars: usize,
+) -> Vec<(usize, usize)> {
+    let step = max_chars.max(4);
+    let mut spans = Vec::new();
+    while start < end {
+        let mut next = (start + step).min(end);
+        while next > start && !text.is_char_boundary(next) {
+            next -= 1;
+        }
+        if next == start {
+            // Single char larger than step (only possible if max_chars < 4)
+            next = text[start..end]
+                .chars()
+                .next()
+                .map(|c| start + c.len_utf8())
+                .unwrap_or(end);
+        }
+        if let Some(trimmed) = trimmed_subspan(text, start, next) {
+            spans.push(trimmed);
+        }
+        start = next;
+    }
+    spans
+}
+
+fn trimmed_subspan(text: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    if start >= end || end > text.len() {
+        return None;
+    }
+    let slice = &text[start..end];
+    let trimmed = slice.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lead = slice.len() - slice.trim_start().len();
+    let actual_start = start + lead;
+    let actual_end = actual_start + trimmed.len();
+    Some((actual_start, actual_end))
+}
+
 fn merge_small_segments(segments: Vec<SourceSegment>, min_chars: usize) -> Vec<SourceSegment> {
     if segments.len() <= 1 {
         return segments;
@@ -217,7 +300,6 @@ fn merge_small_segments(segments: Vec<SourceSegment>, min_chars: usize) -> Vec<S
         }
     }
 
-    // Flush any remaining pending segment into the last merged one.
     if let Some(p) = pending {
         if let Some(last) = merged.last_mut() {
             last.end_offset = p.end_offset;
@@ -232,7 +314,6 @@ fn merge_small_segments(segments: Vec<SourceSegment>, min_chars: usize) -> Vec<S
     merged
 }
 
-/// Extract a heading string from the first line of a segment's content.
 fn extract_heading(content: &str) -> String {
     let re = Regex::new(
         r"(?m)^(?:#{1,6}\s+|第[一二三四五六七八九十百千万億0-9０-９]+[話章節]\s*)?(.+)$",
@@ -244,113 +325,146 @@ fn extract_heading(content: &str) -> String {
         .unwrap_or_default()
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+/// Pure synchronous span builder (used by `segment_source_text` and host unit tests).
+pub fn build_segment_spans(
+    normalized: &str,
+    options: &SegmentationOptions,
+) -> Vec<(usize, usize, String, &'static str)> {
+    if normalized.trim().is_empty() {
+        return Vec::new();
+    }
+    let split_positions = find_split_positions(normalized);
+    let mut raw_spans: Vec<(usize, usize, String, &'static str)> = Vec::new();
 
-/// Segment `text` into structured [`SourceSegment`]s.
-///
-/// This is a faithful port of the legacy TypeScript `segmentSourceText`:
-///
-/// 1. Normalise line endings.
-/// 2. Find structural split positions (headings, chapters, scene breaks,
-///    paragraph boundaries).
-/// 3. Build raw segments and compute SHA-256 content hashes.
-/// 4. Split any segment exceeding `max_chars` by paragraphs / sentences.
-/// 5. Merge segments smaller than `min_chars`.
-/// 6. Re-number ordinals.
+    for pair in split_positions.windows(2) {
+        let Some((actual_start, actual_end)) = trimmed_subspan(normalized, pair[0], pair[1]) else {
+            continue;
+        };
+        let content = &normalized[actual_start..actual_end];
+        let heading = extract_heading(content);
+        if content.len() <= options.max_chars {
+            raw_spans.push((actual_start, actual_end, heading, "heading"));
+        } else {
+            for (rel_start, rel_end) in split_spans_by_paragraphs(content, options.max_chars) {
+                raw_spans.push((
+                    actual_start + rel_start,
+                    actual_start + rel_end,
+                    heading.clone(),
+                    "paragraph_group",
+                ));
+            }
+        }
+    }
+
+    let temp_segments: Vec<SourceSegment> = raw_spans
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (start_offset, end_offset, heading, method))| SourceSegment {
+            id: String::new(),
+            source_id: String::new(),
+            ordinal,
+            heading,
+            start_offset,
+            end_offset,
+            content_hash: String::new(),
+            segmentation_method: method.to_owned(),
+        })
+        .collect();
+
+    merge_small_segments(temp_segments, options.min_chars)
+        .into_iter()
+        .map(|seg| {
+            let method = if seg.segmentation_method == "heading" {
+                "heading"
+            } else {
+                "paragraph_group"
+            };
+            (seg.start_offset, seg.end_offset, seg.heading, method)
+        })
+        .collect()
+}
+
+/// Segment `text` into structured [`SourceSegment`]s with WebCrypto SHA-256 hashes.
 pub async fn segment_source_text(
     source_id: &str,
     text: &str,
     options: SegmentationOptions,
 ) -> Result<Vec<SourceSegment>, JsValue> {
     let normalized = normalize_line_endings(text);
-    let max_chars = options.max_chars;
-    let min_chars = options.min_chars;
-
-    if normalized.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // --- Step 1: raw segments from structural split positions ---------------
-    let split_positions = find_split_positions(&normalized);
-    let mut raw_segments: Vec<SourceSegment> = Vec::new();
-
-    for pair in split_positions.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        let content = normalized[start..end].trim();
-        if content.is_empty() {
-            continue;
-        }
-
-        let heading = extract_heading(content);
-        let content_hash = compute_text_hash(content).await?;
-
-        raw_segments.push(SourceSegment {
+    let spans = build_segment_spans(&normalized, &options);
+    let mut result = Vec::with_capacity(spans.len());
+    for (ordinal, (start_offset, end_offset, heading, method)) in spans.into_iter().enumerate() {
+        let slice = &normalized[start_offset..end_offset];
+        let content_hash = compute_text_hash(slice).await?;
+        result.push(SourceSegment {
             id: tauri::random_uuid(),
             source_id: source_id.to_owned(),
-            ordinal: raw_segments.len(),
+            ordinal,
             heading,
-            start_offset: start,
-            end_offset: start + content.len(),
+            start_offset,
+            end_offset,
             content_hash,
-            segmentation_method: "heading".into(),
+            segmentation_method: method.to_owned(),
         });
     }
+    Ok(result)
+}
 
-    // --- Step 2: split oversized segments by paragraphs ---------------------
-    let mut split_segments: Vec<SourceSegment> = Vec::new();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    for segment in &raw_segments {
-        let content = &normalized[segment.start_offset..segment.end_offset];
-        if content.len() <= max_chars {
-            split_segments.push(segment.clone());
-            continue;
+    #[test]
+    fn leading_blank_lines_and_crlf_keep_exact_utf8_boundaries() {
+        let raw = "\r\n\r\n  # 第一章 海辺の図書館\r\n灯子は返却棚のカードをそろえた。潮の音が石段を上がってきた。夜の風が窓を揺らしている。\r\n\r\n# 第二章 砂の記憶\r\n文庫本の小口に残った砂が、町の過去と今をつないだ。誰もいない閲覧室に時計の音だけが響く。\r\n";
+        let normalized = normalize_line_endings(raw);
+        let spans = build_segment_spans(
+            &normalized,
+            &SegmentationOptions {
+                max_chars: 120,
+                min_chars: 20,
+            },
+        );
+        assert!(spans.len() >= 2);
+        for (start, end, heading, _) in &spans {
+            assert!(normalized.is_char_boundary(*start));
+            assert!(normalized.is_char_boundary(*end));
+            let slice = &normalized[*start..*end];
+            assert!(!slice.is_empty());
+            assert_eq!(slice, slice.trim());
+            assert!(!heading.is_empty());
         }
+        assert!(normalized[spans[0].0..spans[0].1].starts_with("# 第一章"));
+    }
 
-        let chunks = split_by_paragraphs(content, max_chars);
-        let mut offset = segment.start_offset;
-
-        for chunk in &chunks {
-            let content_hash = compute_text_hash(chunk).await?;
-            split_segments.push(SourceSegment {
-                id: tauri::random_uuid(),
-                source_id: source_id.to_owned(),
-                ordinal: split_segments.len(),
-                heading: segment.heading.clone(),
-                start_offset: offset,
-                end_offset: offset + chunk.len(),
-                content_hash,
-                segmentation_method: "paragraph_group".into(),
-            });
-            offset += chunk.len();
-            // Skip inter-chunk whitespace.
-            while offset < normalized.len() {
-                let c = normalized[offset..].chars().next().unwrap();
-                if !c.is_whitespace() {
-                    break;
-                }
-                offset += c.len_utf8();
-            }
+    #[test]
+    fn oversized_japanese_paragraph_splits_cleanly_at_sentence_and_char_boundaries() {
+        let sentence = "雨上がりの石畳に街灯の光が滲み、遠くで最終列車の警笛が低く鳴り響いた。";
+        let long_text = sentence.repeat(12);
+        let spans = build_segment_spans(
+            &long_text,
+            &SegmentationOptions {
+                max_chars: 220,
+                min_chars: 40,
+            },
+        );
+        assert!(spans.len() >= 4);
+        for (start, end, _, _) in spans {
+            assert!(long_text.is_char_boundary(start));
+            assert!(long_text.is_char_boundary(end));
+            assert!(end - start <= 220);
         }
     }
 
-    // --- Step 3: merge small segments & re-number ---------------------------
-    let merged = merge_small_segments(split_segments, min_chars);
+    #[test]
+    fn case_insensitive_search_handles_expanding_unicode_without_panic() {
+        // 'İ' (U+0130, 2 UTF-8 bytes) lowercases to 'i' + '\u{307}' (3 UTF-8 bytes).
+        let text = "序章 İSTANBUL の霧と海辺の記憶が交差する夜だった。";
+        let snippet = find_case_insensitive_snippet(text, "海辺の記憶", 12).unwrap();
+        assert!(snippet.contains("海辺の記憶"));
 
-    Ok(merged
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut seg)| {
-            seg.ordinal = index;
-            seg
-        })
-        .collect())
-}
-
-/// Extract a segment's content from the full source text.
-#[allow(dead_code)]
-pub fn extract_segment_content(source_text: &str, segment: &SourceSegment) -> String {
-    let normalized = normalize_line_endings(source_text);
-    normalized[segment.start_offset..segment.end_offset].to_owned()
+        // Out-of-bounds / mid-char safe_byte_slice snaps start back and clamps end without panicking
+        assert_eq!(safe_byte_slice("あいう", 1, 999), "あいう");
+        assert_eq!(safe_byte_slice("あいう", 4, 999), "いう");
+    }
 }

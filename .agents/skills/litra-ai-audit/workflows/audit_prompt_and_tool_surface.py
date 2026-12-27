@@ -71,10 +71,10 @@ SLICES = [
         "`frontend-rs/src/windows/main_app/{ai_actions,agent_tools,hashline_tools}.rs`, and `agent_tools/*.rs`",
     ),
     (
-        "Genre Research Workflows & Folder Import Reconciliation",
-        ".agents/skills/litra-agent-tools/SKILL.md",
-        "`frontend-rs/src/data/genres/*.rs`, `frontend-rs/src/windows/genre_chat/*.rs`, "
-        "and `frontend-rs/src/windows/main_app/imports/*.rs`",
+        "Genre Induction, Blueprint & Folder Import Reconciliation",
+        ".agents/skills/litra-genre-workflows/SKILL.md",
+        "`frontend-rs/src/data/genres/*.rs`, `frontend-rs/src/windows/{genre_chat,genre_library}/*.rs`, "
+        "`frontend-rs/src/windows/main_app/agent_tools/genre.rs`, and `frontend-rs/src/windows/main_app/imports/*.rs`",
     ),
 ]
 

@@ -953,7 +953,7 @@ async fn execute(
             .await;
     }
     if genre::handles(name) {
-        return genre::execute(name, input).await;
+        return genre::execute(state, project_id, name, input, on_progress).await;
     }
     if project::handles(name) {
         return project::execute(state, project_id, current_episode, name, input).await;
@@ -1599,6 +1599,18 @@ COMMON SENSE CHECK (`checkCommonSense`):
 - After writing or editing manuscript prose — especially in direct creative editing mode — call `checkCommonSense` on the newly written or modified passage before reporting completion.
 - If `checkCommonSense` reports `major` findings (calendar/school-year mismatches, seasonal contradictions, physical/causal impossibilities, legal/era anachronisms not overridden by worldbuilding), fix them with `editEpisode` before finishing.
 - `checkCommonSense` audits real-world plausibility; for project canon continuity, use `checkConsistency`.
+"#);
+    }
+    if available.contains("createGenreFromTexts") || available.contains("setProjectGenres") {
+        s.push_str(r#"
+
+GENRE CONSTRUCTION & PROJECT BINDING (`createGenreFromTexts`, `addTextToGenre`, `synthesizeGenreBlueprint`, `getGenreBlueprint`, `getProjectGenres`, `setProjectGenres`):
+- WHEN THE USER SUPPLIES SAMPLE TEXT(S) (pasted in chat or retrieved from episodes) AND ASKS TO CREATE A GENRE:
+  - Call `createGenreFromTexts` with a clear Japanese `name` and `sources` (`title`, `content`, plus accurate `sourceRole`: `primary_example`, `partial_example`, `counter_example`, or `reference`, and `preference`: `emulate`, `neutral`, or `avoid`).
+  - `createGenreFromTexts` automatically segments every text, runs 3-stage structural extraction + quantitative prose fingerprinting, induces the 6-layer `GenreBlueprint` (`blueprint.json`), queues pending knowledge candidates for user approval, and (when `bindToProject` is true) binds the genre to the current project so future writing/reviews apply it immediately.
+- To enrich an existing genre with another text (e.g., a second exemplar or a counter-example to sharpen boundaries) → call `addTextToGenre`.
+- To inspect or change which genres apply to the current project's writing and review pipelines → call `getProjectGenres` / `setProjectGenres` (after verifying IDs with `listGenres`).
+- Remember: newly extracted `KnowledgeCandidate` items remain `pending` until the user approves them in the Genre Library `知識` tab; inform the user concisely after extraction.
 "#);
     }
 

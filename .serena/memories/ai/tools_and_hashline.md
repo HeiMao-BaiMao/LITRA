@@ -1,8 +1,8 @@
 # Agent Tool Loops, Schema Validation, Hashline & Editor Safety
 
 - Live WASM vs dead backend modules:
-  - Live main-chat loop (51 tools, `MAX_TOOL_ROUNDS = 16`): `frontend-rs/src/windows/main_app/agent_tools.rs` + `agent_tools/{project,writing,craft,common_sense,genre}.rs`.
-  - Live genre-chat loop (18 tools, `MAX_TOOL_ROUNDS = 8`): `frontend-rs/src/windows/genre_chat/tools.rs` + `frontend-rs/src/data/genres/*.rs`.
+  - Live main-chat loop (57 tools, `MAX_TOOL_ROUNDS = 16`): `frontend-rs/src/windows/main_app/agent_tools.rs` + `agent_tools/{project,writing,craft,common_sense,genre}.rs`.
+  - Live genre-chat loop (23 tools, `MAX_TOOL_ROUNDS = 12`, duplicate breaker `MAX_DUPLICATE_CALLS = 2`): `frontend-rs/src/windows/genre_chat/tools.rs` + `frontend-rs/src/data/genres/*.rs` (see `mem:ai/genre_induction`).
   - Live manuscript line read/search/hashline edit: WASM `frontend-rs/src/hashline/*` + `windows/main_app/hashline_tools.rs`.
   - Dead backend traps (zero callers): `src-tauri/src/context.rs` and `src-tauri/src/context/*`; `edit_episode_text`, `get_episode_lines`, `find_episode_lines` in `src-tauri/src/tools.rs` (`edit_episode_text_batch`, `append_edit_log`, `get_edit_log`, `list_episodes_with_summaries`, `retrieve_episode_content`, `save_episode_summary*` ARE live); `src-tauri/src/genre_search.rs`.
 - Allowlist & `ai::tool_validation` contract:
